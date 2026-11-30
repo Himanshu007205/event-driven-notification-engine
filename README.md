@@ -1,41 +1,55 @@
-# B2 · Event-driven notification delivery engine
+# Event-driven notification engine
 
-A FastAPI service accepts email, SMS and push notification requests. PostgreSQL stores the job and its outgoing event together, Kafka routes the event to channel workers, and Redis enforces a rolling per-recipient quota. The providers simulate delivery locally.
+A local notification service for email, SMS, and push. FastAPI accepts a request and returns a tracking ID after PostgreSQL commits the job and its outbox event. Kafka routes the event to a channel worker. Redis enforces a rolling quota per recipient and channel. Delivery is simulated by recording a receipt in PostgreSQL.
+
+## Run locally
+
+Install Docker with Compose and start the Docker engine. From a terminal:
+
+```sh
+git clone https://github.com/Himanshu007205/event-driven-notification-engine.git
+cd event-driven-notification-engine
+docker compose up --build -d
+docker compose ps -a
+```
+
+When the API is running, open [interactive API docs](http://localhost:8001/docs). The volume and topic initialization containers exit after successful setup. Stop the stack with `docker compose down`. Named volumes retain data between runs.
+
+## Submit and track a notification
+
+In the API docs, submit this JSON to `POST /notify`:
+
+```json
+{
+  "recipient_id": "customer-42",
+  "channel": "email",
+  "template": "welcome",
+  "priority": "high",
+  "data": {"name": "Sam"},
+  "idempotency_key": "welcome-customer-42"
+}
+```
+
+A new submission returns HTTP 202 and a `notification_id`. Use that ID with `GET /status/{job}` to inspect attempts, timestamps, and delivery history. Resubmitting the identical payload returns the existing ID. Reusing its key with different content returns HTTP 409.
+
+## Verify and observe
+
+With Python 3 installed on the host and the stack running:
+
+```sh
+python verify.py
+python benchmark.py --count 200 --clients 8
+```
+
+The integration check covers all three simulated channels, duplicate submissions, conflicting keys, retry exhaustion, and manual replay acceptance. For delivery latency and worker metrics, open the [Grafana dashboard](http://localhost:3000/d/b2-delivery). See [architecture and failure handling](docs/architecture.md) for transaction boundaries, priority scheduling, and retry behavior.
 
 ## Local benchmark
 
-Two runs submitted 200 requests each with eight concurrent clients on a local Docker Desktop stack. Both runs accepted all 200 requests.
+Each run submitted 200 requests with eight concurrent clients on Docker Desktop. HTTP latency measures time to API acknowledgement. End-to-end delivery includes additional queue and worker time.
 
-| Run | Accepted requests/s | HTTP p95 |
-| --- | ---: | ---: |
-| 1 | 76.94 | 152.09 ms |
-| 2 | 111.82 | 90.70 ms |
+| Run | Accepted | Requests/s | HTTP p95 |
+| --- | ---: | ---: | ---: |
+| 1 | 200/200 | 76.94 | 152.09 ms |
+| 2 | 200/200 | 111.82 | 90.70 ms |
 
-HTTP latency ends at API acknowledgement. Worker delivery time is measured separately. See [the design walkthrough](EXPLANATION.md) for retry behavior, duplicate protection and failure recovery.
-
-## Start on Windows
-Start Docker Desktop with Linux containers. Extract the entire ZIP into a new folder. Open PowerShell in the folder containing compose.yaml and run:
-
-    docker compose up --build -d
-    docker compose ps -a
-
-The first start downloads images, builds Python dependencies, creates tables and creates Kafka topics. The topics setup container should exit successfully. Open http://localhost:8001/docs for the API. Your original SQLite demo uses port 8000 and can keep running. This project creates its own database.
-
-## Send your first notification
-In the interactive docs expand POST /notify, choose Try it out, and paste:
-
-    {"recipient_id":"user123","channel":"email","template":"order_confirm","priority":"high","data":{"name":"Himanshu","order_id":"456","amount":"2499"},"idempotency_key":"order-456-confirm"}
-
-Execute and copy notification_id into GET /status/{job}. Expect delivered and one attempt. Execute the same POST again and expect the original ID with created=false. The mock provider records a receipt in PostgreSQL. It never contacts a real recipient.
-
-## Verify and inspect
-Run these in the same folder after startup:
-
-    python verify.py
-    python benchmark.py --count 200 --clients 8
-    docker compose logs --tail 50 api relay email
-    docker compose exec pg psql -U demo -c "select * from receipts limit 5"
-
-The integration check uses all the actual Compose services and deliberately exhausts retries for one recipient. Allow at least 31 seconds. The benchmark measures ingestion only. Open http://localhost:3000/d/b2-delivery for the Grafana dashboard and http://localhost:9090/targets for scrape health. Docker logs and the targets page help distinguish a startup delay from a worker failure.
-
-Stop with docker compose down. Named volumes preserve jobs and Kafka offsets on restart. Use only on your own computer. The admin APIs have no login. See EXPLANATION.md and INTERVIEW.md.
+This configuration is intended for local development. The administrative endpoints are unauthenticated, and Kafka runs with one replica.
