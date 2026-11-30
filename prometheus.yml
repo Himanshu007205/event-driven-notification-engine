@@ -1,0 +1,5 @@
+global: {scrape_interval: 5s}
+scrape_configs:
+  - job_name: b2
+    static_configs:
+      - targets: ["api:8000","email:9100","sms:9100","push:9100"]
